@@ -1,0 +1,10 @@
+[package]
+name = "x86_64-smoke"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+hardware-peripherals-primitives = { path = "../.." }
+
+[workspace]

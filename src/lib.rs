@@ -9,6 +9,52 @@
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub mod x86;
 
+#[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
+pub mod arm {
+    #[cfg(target_arch = "aarch64")]
+    mod cpu;
+    #[cfg(target_arch = "aarch64")]
+    pub use cpu::CpuInterrupts;
+    pub mod pl011;
+    pub mod pl031;
+}
+
+/// One bank of interrupt enables. Set bits mean enabled, even on CPUs where
+/// the hardware mask has inverted polarity. No routing or draining is implied.
+///
+/// # Safety
+/// Implementors must preserve bits outside `ALL` and ignore unknown input bits.
+pub unsafe trait InterruptControl: Copy {
+    const ALL: usize;
+
+    /// Read the enabled subset of `ALL` (not pending status).
+    ///
+    /// # Safety
+    /// Access must be initialized, permitted and serialized. CPU state is local
+    /// to this core; prevent migration across save/restore pairs.
+    unsafe fn enabled_interrupts_raw(self) -> usize;
+
+    /// Replace the enabled set. Passing a saved value restores it.
+    ///
+    /// # Safety
+    /// Initialize the device and serialize register access. Before enabling,
+    /// arrange for immediate delivery (or mask upstream). Keep handlers and
+    /// their state live until pending and in-flight interrupts are drained.
+    unsafe fn set_interrupts_raw(self, enabled: usize);
+
+    /// # Safety
+    /// Same requirements as [`Self::set_interrupts_raw`] for every source.
+    unsafe fn enable_all_raw(self) {
+        unsafe { self.set_interrupts_raw(Self::ALL) }
+    }
+
+    /// # Safety
+    /// Same requirements as [`Self::set_interrupts_raw`] with an empty set.
+    unsafe fn disable_all_raw(self) {
+        unsafe { self.set_interrupts_raw(0) }
+    }
+}
+
 /// # Safety
 /// The primary buffer is read-only for the device. Implementors must document any
 /// indirect accesses through `data` or `Extra`, including nested descriptors,
