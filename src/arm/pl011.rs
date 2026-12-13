@@ -1,6 +1,6 @@
 //! Memory-mapped ARM PL011 UART.
 
-use crate::{DeviceConsume, DeviceProduce, InterruptControl};
+use crate::{DeviceConsume, DeviceProduce};
 use core::ptr::{read_volatile, write_volatile};
 
 const DR: usize = 0x00;
@@ -29,18 +29,6 @@ pub struct Pl011 {
 pub struct WouldBlock;
 
 impl Pl011 {
-    pub const RING: usize = 1;
-    pub const CTS: usize = 1 << 1;
-    pub const DCD: usize = 1 << 2;
-    pub const DSR: usize = 1 << 3;
-    pub const RX: usize = 1 << 4;
-    pub const TX: usize = 1 << 5;
-    pub const RX_TIMEOUT: usize = 1 << 6;
-    pub const FRAMING: usize = 1 << 7;
-    pub const PARITY: usize = 1 << 8;
-    pub const BREAK: usize = 1 << 9;
-    pub const OVERRUN: usize = 1 << 10;
-
     /// Creates a handle without accessing the UART.
     pub const fn at_address(base: usize) -> Self {
         assert!(base % 4 == 0 && base <= usize::MAX - (ICR + 3));
@@ -107,20 +95,5 @@ unsafe impl DeviceProduce for Pl011 {
         }
         unsafe { self.write(DR, u32::from(byte)) };
         Ok(())
-    }
-}
-
-// SAFETY: The serialized read-modify-write changes only defined IMSC bits.
-unsafe impl InterruptControl for Pl011 {
-    const ALL: usize = 0x7ff;
-
-    unsafe fn enabled_interrupts_raw(self) -> usize {
-        (unsafe { self.read(IMSC) } as usize) & Self::ALL
-    }
-
-    unsafe fn set_interrupts_raw(self, enabled: usize) {
-        let mask = unsafe { self.read(IMSC) };
-        let bits = (enabled & Self::ALL) as u32;
-        unsafe { self.write(IMSC, (mask & !(Self::ALL as u32)) | bits) };
     }
 }

@@ -1,11 +1,10 @@
 //! Arm PL031 real-time clock.
 
-use crate::{DeviceRead, InterruptControl, SynchronousRead};
+use crate::{DeviceRead, SynchronousRead};
 use core::ptr::{read_volatile, write_volatile};
 
 const RTC_DR: usize = 0x00;
 const RTC_MR: usize = 0x04;
-const RTC_IMSC: usize = 0x10;
 const RTC_RIS: usize = 0x14;
 const RTC_ICR: usize = 0x1c;
 const ALARM: u32 = 1;
@@ -22,8 +21,6 @@ pub struct Pl031 {
 pub struct InvalidLength;
 
 impl Pl031 {
-    pub const ALARM: usize = 1;
-
     /// Creates a handle without accessing or initializing hardware.
     pub const fn at_address(base: usize) -> Self {
         assert!(base % 4 == 0 && base <= usize::MAX - (RTC_ICR + 3));
@@ -85,16 +82,3 @@ unsafe impl DeviceRead for Pl031 {
 
 // SAFETY: The destination is initialized by the CPU before returning success.
 unsafe impl SynchronousRead for Pl031 {}
-
-// SAFETY: RTCIMSC bit zero controls the alarm interrupt without acknowledging it.
-unsafe impl InterruptControl for Pl031 {
-    const ALL: usize = Self::ALARM;
-
-    unsafe fn enabled_interrupts_raw(self) -> usize {
-        (unsafe { self.read_register(RTC_IMSC) } as usize) & Self::ALL
-    }
-
-    unsafe fn set_interrupts_raw(self, enabled: usize) {
-        unsafe { self.write_register(RTC_IMSC, (enabled & Self::ALL) as u32) };
-    }
-}

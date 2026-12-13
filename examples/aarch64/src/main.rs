@@ -3,8 +3,9 @@
 
 use core::arch::{asm, global_asm};
 use hardware_peripherals_primitives::{
-    DeviceConsume, DeviceProduce, DeviceRead, InterruptControl,
-    arm::{CpuInterrupts, pl011::Pl011, pl031::Pl031},
+    DeviceConsume, DeviceProduce, DeviceRead,
+    arm::{pl011::Pl011, pl031::Pl031},
+    interrupts,
 };
 
 global_asm!(
@@ -22,26 +23,27 @@ extern "C" fn kernel() -> ! {
     // Single CPU, identity mapped QEMU virt devices, interrupts masked upstream.
     unsafe {
         // QEMU virt's GIC is still disabled. Exercise both DAIF bits independently.
-        for mask in [CpuInterrupts::IRQ, CpuInterrupts::FIQ] {
-            CpuInterrupts.set_interrupts_raw(mask);
-            assert_eq!(CpuInterrupts.enabled_interrupts_raw(), mask);
+        for mask in [interrupts::IRQ, interrupts::FIQ] {
+            interrupts::set(mask);
+            let saved = interrupts::disable_all();
+            assert_eq!(saved, mask);
+            assert_eq!(interrupts::enabled(), 0);
+            interrupts::set(saved);
+            assert_eq!(interrupts::enabled(), mask);
         }
-        CpuInterrupts.enable_all_raw();
-        assert_eq!(CpuInterrupts.enabled_interrupts_raw(), CpuInterrupts::ALL);
-        CpuInterrupts.disable_all_raw();
-        assert_eq!(CpuInterrupts.enabled_interrupts_raw(), 0);
+        interrupts::enable_all();
+        assert_eq!(interrupts::disable_all(), interrupts::ALL);
         let uart = Pl011::at_address(0x0900_0000);
         uart.init_raw(24_000_000, 115_200);
         // run.sh supplies one byte via the serial backend.
-        uart.set_interrupts_raw(Pl011::RX | Pl011::RX_TIMEOUT);
-        assert_eq!(uart.enabled_interrupts_raw(), Pl011::RX | Pl011::RX_TIMEOUT);
+        let uart_imsc = 0x0900_0038 as *mut u32;
+        uart_imsc.write_volatile(1 << 4); // PL011 RX
         assert!(uart.produce_raw(b'>').is_ok());
         let rx_status = 0x0900_0040 as *const u32;
         while rx_status.read_volatile() & (1 << 4) == 0 {
             core::hint::spin_loop();
         }
-        uart.disable_all_raw();
-        assert_eq!(uart.enabled_interrupts_raw(), 0);
+        uart_imsc.write_volatile(0);
         assert_eq!(rx_status.read_volatile() & (1 << 4), 0);
         assert_eq!(uart.consume_raw(), Some(0x5a));
         assert!(uart.consume_raw().is_none());
@@ -53,16 +55,17 @@ extern "C" fn kernel() -> ! {
         // Let the alarm fire while masked. Check the actual masked interrupt
         // status (MIS), not just the enable bit. run.sh bounds the wait.
         let mis = 0x0901_0018 as *const u32;
-        rtc.disable_all_raw();
+        let rtc_imsc = 0x0901_0010 as *mut u32;
+        rtc_imsc.write_volatile(0);
         rtc.clear_alarm_raw();
         rtc.set_alarm_raw(seconds[0] + 2);
         while !rtc.alarm_pending_raw() {
             core::hint::spin_loop();
         }
         assert_eq!(mis.read_volatile() & 1, 0);
-        for enabled in [Pl031::ALARM, 0] {
-            rtc.set_interrupts_raw(enabled);
-            assert_eq!(mis.read_volatile() & 1, enabled as u32);
+        for enabled in [1, 0] {
+            rtc_imsc.write_volatile(enabled);
+            assert_eq!(mis.read_volatile() & 1, enabled);
         }
         rtc.clear_alarm_raw();
         assert!(!rtc.alarm_pending_raw());

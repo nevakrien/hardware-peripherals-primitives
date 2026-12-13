@@ -3,26 +3,23 @@ Unsafe `no_std` primitives documenting common peripheral I/O patterns.
 
 ## Interrupt masks
 
-`InterruptControl` uses a `usize` per bank. A set bit means enabled. The setter
-replaces the enabled set; use the saved mask to restore a previous configuration.
-For example, with exclusive access to an initialized PC UART and a ready handler:
+`interrupts` controls the current CPU. A set bit in the `usize` mask means
+enabled. Save and restore on the same core so nested critical sections work:
 
 ```rust
-use hardware_peripherals_primitives::{InterruptControl, x86::Uart16550};
+use hardware_peripherals_primitives::interrupts;
 
-let uart = Uart16550::COM1;
 unsafe {
-    let saved = uart.enabled_interrupts_raw();
-    uart.set_interrupts_raw(Uart16550::RX | Uart16550::LINE_STATUS);
-    // Service the UART.
-    uart.set_interrupts_raw(saved);
+    let saved = interrupts::disable_all();
+    // Access state shared with a local interrupt handler.
+    interrupts::set(saved);
 }
 ```
 
-`enable_all_raw()` and `disable_all_raw()` apply to the selected bank. For
-`x86::CpuInterrupts` this controls IF; for AArch64 `arm::CpuInterrupts` it
-controls IRQ and FIQ on the current core. CPU masks, controller routing and
-peripheral enables are independent. Disabling a source does not drain pending work.
+`enabled()` reads the mask. `enable_all()` enables `ALL` (`IF` on x86,
+`IRQ | FIQ` on AArch64). Peripheral configuration and controller routing are
+separate. Pending interrupts may run as soon as the CPU permits delivery;
+restoring the mask does not wait for all pending handlers to finish.
 
 ## Bare-metal QEMU examples
 
@@ -37,6 +34,5 @@ cargo test
 ```
 
 The Arm `virt` kernel exchanges bytes with the host through PL011 and tests a
-PL031 alarm while masked, unmasked and acknowledged. Both kernels test CPU
-mask changes with upstream delivery disabled and poll device interrupt status.
-They do not install interrupt handlers.
+PL031 alarm while masked, unmasked and acknowledged. The x86 kernel verifies
+that a pending timer interrupt reaches its handler after restoring the CPU mask.

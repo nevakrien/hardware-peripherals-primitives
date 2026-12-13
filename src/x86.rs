@@ -8,37 +8,6 @@ use core::arch::asm;
 pub mod ata;
 pub mod i8042;
 
-/// Current logical CPU's interrupt flag. Requires privilege for CLI/STI.
-/// Does not mask NMIs or exceptions.
-#[derive(Clone, Copy)]
-pub struct CpuInterrupts;
-
-impl CpuInterrupts {
-    pub const IF: usize = 1 << 9;
-}
-
-// SAFETY: CLI/STI change only IF. Leave memory effects on the asm blocks
-// to prevent the compiler moving accesses across the interrupt boundary.
-unsafe impl crate::InterruptControl for CpuInterrupts {
-    const ALL: usize = Self::IF;
-
-    unsafe fn enabled_interrupts_raw(self) -> usize {
-        let flags: usize;
-        unsafe { asm!("pushf", "pop {}", out(reg) flags, options(preserves_flags)) };
-        flags & Self::IF
-    }
-
-    unsafe fn set_interrupts_raw(self, enabled: usize) {
-        unsafe {
-            if enabled & Self::IF != 0 {
-                asm!("sti", "nop", options(nostack));
-            } else {
-                asm!("cli", options(nostack));
-            }
-        }
-    }
-}
-
 /// 16550-compatible UART in normal 8-bit mode, DLAB clear. The caller must
 /// have port I/O permission and exclusive access across the status/data pair.
 /// Both operations read LSR, which can clear latched line errors. This byte
@@ -52,10 +21,6 @@ pub struct Uart16550 {
 pub struct WouldBlock;
 
 impl Uart16550 {
-    pub const RX: usize = 1;
-    pub const TX_EMPTY: usize = 2;
-    pub const LINE_STATUS: usize = 4;
-    pub const MODEM_STATUS: usize = 8;
     pub const COM1: Self = Self::at_port(0x3f8);
     pub const COM2: Self = Self::at_port(0x2f8);
 
@@ -72,32 +37,6 @@ impl Uart16550 {
                  options(nostack, preserves_flags));
         }
         status
-    }
-}
-
-// SAFETY: DLAB clear selects IER. Preserve extended IER bits.
-unsafe impl crate::InterruptControl for Uart16550 {
-    const ALL: usize = Self::RX | Self::TX_EMPTY | Self::LINE_STATUS | Self::MODEM_STATUS;
-
-    unsafe fn enabled_interrupts_raw(self) -> usize {
-        let ier: u8;
-        unsafe {
-            asm!("in al, dx", in("dx") self.base + 1, out("al") ier,
-            options(nostack, preserves_flags))
-        };
-        ier as usize & Self::ALL
-    }
-
-    /// MCR OUT2 must also be open for PC IRQ delivery. Requires DLAB clear.
-    unsafe fn set_interrupts_raw(self, enabled: usize) {
-        let ier: u8;
-        unsafe {
-            asm!("in al, dx", in("dx") self.base + 1, out("al") ier,
-                options(nostack, preserves_flags));
-            let value = (ier & !(Self::ALL as u8)) | (enabled & Self::ALL) as u8;
-            asm!("out dx, al", in("dx") self.base + 1, in("al") value,
-                options(nostack, preserves_flags));
-        }
     }
 }
 
