@@ -5,7 +5,8 @@ use crate::{DeviceRead, SynchronousRead};
 
 const BASE: u16 = 0x1f0;
 const STATUS: u16 = BASE + 7;
-const ALT_STATUS: u16 = 0x3f6;
+const ALT_STATUS_DEVICE_CONTROL: u16 = 0x3f6;
+const NIEN: u8 = 1 << 1;
 const WORDS: usize = 256;
 const BSY: u8 = 0x80;
 const DRDY: u8 = 0x40;
@@ -19,6 +20,7 @@ const ERR: u8 = 0x01;
 /// Requires an initialized legacy IDE channel, an LBA-capable ATA disk (not
 /// ATAPI), port I/O permission, and exclusive access to the whole channel,
 /// including both drives and any IRQ handler. Status reads acknowledge IRQs.
+/// Use [`PrimaryMaster::init_polled_raw`] or otherwise block ATA IRQ delivery.
 /// Four alternate-status reads must provide the ATA 400 ns settling delay.
 /// The destination is ordinary writable RAM, identity-mapped as required by
 /// `DeviceRead`; PIO does not give its address to the controller.
@@ -39,6 +41,27 @@ pub enum ReadError {
     DeviceError(u8),
 }
 
+impl PrimaryMaster {
+    /// Select the primary master and disable its device interrupts for polled
+    /// I/O. Does not discover, configure, or reset the IDE controller.
+    ///
+    /// # Safety
+    /// The legacy primary channel must already be configured. Own both drives
+    /// and their ports exclusively, block IRQ delivery during setup, and ensure
+    /// no outstanding commands. Four alternate-status reads must take at least
+    /// 400 ns. This can acknowledge pending ATA interrupts.
+    pub unsafe fn init_polled_raw(self) -> Result<(), ReadError> {
+        unsafe {
+            wait(Phase::Idle)?;
+            out8(BASE + 6, 0xe0); // Select master before setting nIEN.
+            settle();
+            wait(Phase::Ready)?;
+            out8(ALT_STATUS_DEVICE_CONTROL, NIEN);
+        }
+        Ok(())
+    }
+}
+
 enum Phase {
     Idle,
     Ready,
@@ -48,7 +71,7 @@ enum Phase {
 
 unsafe fn settle() {
     for _ in 0..4 {
-        unsafe { in8(ALT_STATUS) };
+        unsafe { in8(ALT_STATUS_DEVICE_CONTROL) };
     }
 }
 

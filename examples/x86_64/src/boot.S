@@ -42,7 +42,7 @@ _start:
     mov cr0, eax
     .byte 0xea                     # Far jump to 64-bit code selector
     .long long_mode
-    .word 0x08
+    .word {kernel_code_selector}
 
 .code64
 long_mode:

@@ -5,21 +5,24 @@ mod runtime;
 use core::sync::atomic::{AtomicBool, Ordering};
 use hardware_peripherals_primitives::interrupts::{self, IrqHandler, IrqTable};
 use hardware_peripherals_primitives::x86::{
-    Uart16550, VgaText, ata::PrimaryMaster, i8042::I8042, pic, pit,
+    Uart16550, VgaText, ata::PrimaryMaster, i8042::I8042, pic::Pic8259, pit::Pit8254,
 };
 use hardware_peripherals_primitives::{DeviceConsume, DeviceProduce, DeviceRead, DeviceWrite};
 use runtime::exit;
 
 static DELIVERED: AtomicBool = AtomicBool::new(false);
+const PIC_BASE: u8 = 32;
+const PIT_TICKS: u16 = 0x4000; // About 14 ms at the PC PIT input clock.
 
 struct Timer;
 
 impl IrqHandler for Timer {
     #[inline(always)]
     unsafe fn handle() {
+        // Close the PIC route, then complete the one in-service IRQ.
         unsafe {
-            pic::enable_master_raw(0);
-            pic::end_master_raw();
+            Pic8259.enable_master_raw(0);
+            Pic8259.end_master_raw();
         }
         DELIVERED.store(true, Ordering::Relaxed);
     }
@@ -28,25 +31,32 @@ impl IrqHandler for Timer {
 fn pending_timer() {
     // Only IRQ0 can reach this single-core guest. Install a 64-bit interrupt
     // gate for vector 32, using the kernel code selector from boot.S.
-    static mut TABLE: IrqTable = IrqTable::new(0x08);
+    static mut TABLE: IrqTable = IrqTable::new(runtime::KERNEL_CODE_SELECTOR);
     unsafe {
         let table = &mut *(&raw mut TABLE);
-        table.set_irq::<Timer>(32);
+        table.set_irq::<Timer>(u16::from(PIC_BASE)); // IRQ0 is the first PIC vector.
         table.load_raw();
-        pic::init_master_raw(32);
+        Pic8259.init_master_raw(PIC_BASE);
         interrupts::enable_all();
         let saved = interrupts::disable_all();
         assert_eq!(saved, interrupts::IF);
 
-        pic::enable_master_raw(pic::TIMER);
-        pit::one_shot_raw(0x4000);
-        while pic::pending_master_raw() & pic::TIMER == 0 {
+        // Open the PIC route while the CPU's IF is still clear. The PIT can
+        // raise IRQ0 and the PIC can latch it, but the handler cannot run yet.
+        Pic8259.enable_master_raw(Pic8259::TIMER);
+        Pit8254.one_shot_raw(PIT_TICKS);
+        while Pic8259.pending_master_raw() & Pic8259::TIMER == 0 {
             core::hint::spin_loop();
         }
+
+        // Exiting the inner critical section must leave the outer one masked.
         let nested = interrupts::disable_all();
         interrupts::set(nested);
         assert_eq!(interrupts::enabled(), 0);
         assert!(!DELIVERED.load(Ordering::Relaxed));
+
+        // Restoring IF lets the CPU take the already-pending IRQ. Wait for
+        // the handler's flag instead of assuming it ran before set returned.
         interrupts::set(saved);
         while !DELIVERED.load(Ordering::Relaxed) {
             core::hint::spin_loop();
@@ -63,10 +73,11 @@ extern "C" fn kernel_main() -> ! {
     if !vga_round_trip() {
         exit(0x12);
     }
-    // Firmware initialized the keyboard. Drain stale bytes before echo.
+    // Firmware initialized the controller and keyboard. Discard stale bytes
+    // before sending the echo command, which is the test itself.
     unsafe {
-        while I8042.consume_raw().is_some() {}
-        if !(0..100_000).any(|_| I8042.produce_raw(0xee).is_ok())
+        if I8042.drain_output_raw(256).is_err()
+            || !(0..100_000).any(|_| I8042.produce_raw(0xee).is_ok())
             || !(0..100_000)
                 .find_map(|_| I8042.consume_raw())
                 .is_some_and(|r| {
@@ -77,7 +88,8 @@ extern "C" fn kernel_main() -> ! {
         }
         // run.sh seeds sector 1 with a repeating little-endian byte ramp.
         let mut words = [0u16; 256];
-        if PrimaryMaster.read_raw(&mut words, 1).is_err()
+        if PrimaryMaster.init_polled_raw().is_err()
+            || PrimaryMaster.read_raw(&mut words, 1).is_err()
             || words
                 .iter()
                 .enumerate()
@@ -105,7 +117,7 @@ fn uart_loopback() -> bool {
                 .find_map(|_| uart.consume_raw())
                 .is_some_and(|byte| byte == 0xa5)
             && uart.consume_raw().is_none();
-        uart.init_raw(1, false);
+        uart.set_loopback_raw(false);
         passed
     }
 }

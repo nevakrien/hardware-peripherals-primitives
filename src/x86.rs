@@ -1,6 +1,6 @@
 //! Legacy PC peripherals. Memory operands require flat segments and identity
 //! mappings (or flat addressing with paging off). Port numbers are separate
-//! from physical memory addresses. Neither interface initializes hardware.
+//! from physical memory addresses. Hardware setup, where provided, is explicit.
 
 use crate::{DeviceConsume, DeviceProduce, DeviceRead, DeviceWrite};
 use port::{in8, out8};
@@ -26,6 +26,8 @@ pub struct Uart16550 {
 pub struct WouldBlock;
 
 impl Uart16550 {
+    const LOOPBACK: u8 = 1 << 4;
+
     /// Interrupt ID for received data at the FIFO threshold.
     pub const RX_READY: u8 = 4;
     pub const COM1: Self = Self::at_port(0x3f8);
@@ -53,8 +55,21 @@ impl Uart16550 {
             out8(self.base + 3, 3);
             out8(self.base + 1, 0);
             out8(self.base + 2, 7);
-            out8(self.base + 4, if loopback { 0x10 } else { 0 });
+            out8(self.base + 4, if loopback { Self::LOOPBACK } else { 0 });
         }
+    }
+
+    /// Change internal loopback without reprogramming the baud rate or
+    /// clearing the FIFOs. Other modem-control bits are left unchanged.
+    ///
+    /// # Safety
+    /// Own the initialized UART exclusively. Changing routing can disrupt
+    /// bytes in flight and change modem status; block or handle its IRQs.
+    #[inline(always)]
+    pub unsafe fn set_loopback_raw(self, enabled: bool) {
+        let port = self.base + 4;
+        let control = unsafe { in8(port) } & !Self::LOOPBACK;
+        unsafe { out8(port, control | if enabled { Self::LOOPBACK } else { 0 }) };
     }
 
     /// Select receive-only interrupts or disable all UART interrupts. This

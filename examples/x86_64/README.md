@@ -6,3 +6,8 @@ Run `./run.sh` to build and boot the kernel. It requires the Rust target
 after nested CPU interrupt masking,
 COM1 loopback and interrupt masking, VGA text reads/writes, PS/2 keyboard echo,
 and an ATA PIO sector read from a generated test image in `target/`.
+
+The kernel chooses the IRQ vector, timer interval, and UART settings. The
+`Pic8259`, `Pit8254`, `Uart16550`, and `PrimaryMaster` methods implement the
+actual peripheral setup. The boot runtime handles CPU setup; firmware leaves
+VGA in text mode and configures the PS/2 and IDE controllers.

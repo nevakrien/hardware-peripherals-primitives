@@ -43,6 +43,25 @@ impl I8042Byte {
 }
 
 impl I8042 {
+    /// Discard stale bytes after firmware setup, reading at most `max_bytes`.
+    /// Returns `WouldBlock` if the shared output buffer is still full.
+    ///
+    /// # Safety
+    /// Requires an initialized controller and exclusive access to its ports.
+    /// This can discard keyboard and auxiliary data, including command replies.
+    #[inline]
+    pub unsafe fn drain_output_raw(self, max_bytes: usize) -> Result<(), WouldBlock> {
+        for _ in 0..max_bytes {
+            if unsafe { self.consume_raw() }.is_none() {
+                return Ok(());
+            }
+        }
+        if unsafe { self.status() } & OUTPUT_FULL != 0 {
+            return Err(WouldBlock);
+        }
+        Ok(())
+    }
+
     #[inline]
     unsafe fn status(self) -> u8 {
         unsafe { in8(STATUS_PORT) }

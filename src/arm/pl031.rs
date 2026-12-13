@@ -40,6 +40,20 @@ impl Pl031 {
         unsafe { write_volatile((self.base + offset) as *mut u32, value.to_le()) };
     }
 
+    /// Prepare the alarm for use: mask its interrupt and discard any pending
+    /// alarm. Does not change the running clock or the match value.
+    ///
+    /// # Safety
+    /// Requires a mapped, running PL031 and exclusive alarm access, including
+    /// against interrupt handlers. Any previously latched alarm is lost.
+    #[inline(always)]
+    pub unsafe fn init_alarm_raw(self) {
+        unsafe {
+            self.alarm_interrupt_raw(false);
+            self.clear_alarm_raw();
+        }
+    }
+
     /// # Safety
     /// Serialize access to the initialized RTC. Prepare for immediate delivery.
     #[inline(always)]

@@ -1,6 +1,20 @@
 # hardware-peripherals-primitives
 Unsafe `no_std` primitives documenting common peripheral I/O patterns.
 
+## Peripheral setup
+
+Register-level setup lives with the peripheral: the 16550 and PL011 UARTs
+provide `init_raw`, the PL031 provides `init_alarm_raw` (without changing the
+running clock), and `Pic8259`, `Pit8254`, and `GicV2` expose their own setup
+operations. The caller supplies board-specific addresses, clocks, and interrupt
+routes. Installing a CPU interrupt table is separate from routing a device IRQ.
+
+The x86 example uses firmware-configured VGA text mode, PS/2, and legacy IDE;
+these primitives don't perform full bring-up for those devices.
+`I8042::drain_output_raw` can discard stale PS/2 bytes before use, and
+`PrimaryMaster::init_polled_raw` selects the ATA drive and disables its IRQ
+without resetting the controller.
+
 ## Interrupt masks
 
 `interrupts` controls the current CPU. A set bit in the `usize` mask means
@@ -59,3 +73,19 @@ cargo test
 Both kernels verify pending timer delivery after CPU unmasking. The Arm `virt`
 kernel uses the PL031 alarm and GICv2, and exchanges bytes with the host through
 PL011. The x86 kernel uses PIT channel 0 and the master PIC.
+
+### Play with the Arm kernel
+
+```sh
+./examples/aarch64/run.sh --interactive
+```
+
+At the `>` prompt, type uppercase `Z` to complete the UART check. After `PASS`,
+press `t` to run the masked-alarm demo again, `?` for help, or `q` to quit. No
+Enter key is needed. If the guest hangs while you're experimenting, press
+Ctrl+C to stop QEMU.
+
+Try changing `ALARM_DELAY_SECONDS` in
+[`examples/aarch64/src/main.rs`](examples/aarch64/src/main.rs) and rerun the
+command to rebuild and boot your changes. Use a delay of at least two seconds
+so the whole-second RTC does not reach the match before it is programmed.
