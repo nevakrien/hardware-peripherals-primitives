@@ -36,12 +36,48 @@ pub enum ReadError {
     InvalidBufferLength,
     LbaOutOfRange,
     NoDevice,
+    UnsupportedGeometry,
     Timeout,
     /// ATA status with ERR or DF set after BSY cleared.
     DeviceError(u8),
 }
 
 impl PrimaryMaster {
+    /// Identify a disk with 512-byte logical sectors and return the number of
+    /// sectors addressable by this driver's LBA28 reads.
+    ///
+    /// # Safety
+    /// Initialize the channel for polled I/O first. This call requires port
+    /// permission, exclusive access to both drives and their ports, and no
+    /// outstanding command. Four alternate-status reads must provide a 400 ns
+    /// settling delay. Recover the channel before reuse if a command may
+    /// still be pending on error.
+    pub unsafe fn identify_raw(self) -> Result<u64, ReadError> {
+        unsafe {
+            wait(Phase::Idle)?;
+            out8(BASE + 6, 0xe0);
+            settle();
+            wait(Phase::Ready)?;
+            out8(STATUS, 0xec); // IDENTIFY DEVICE
+            settle();
+            wait(Phase::Data)?;
+            let mut words = [0; WORDS];
+            for word in &mut words {
+                *word = in16(BASE);
+            }
+            settle();
+            wait(Phase::Done)?;
+            if words[49] & (1 << 9) == 0 || words[106] & 0xd000 == 0x5000 {
+                return Err(ReadError::UnsupportedGeometry);
+            }
+            let blocks = (u64::from(words[60]) | (u64::from(words[61]) << 16)).min(1 << 28);
+            if blocks == 0 {
+                return Err(ReadError::UnsupportedGeometry);
+            }
+            Ok(blocks)
+        }
+    }
+
     /// Select the primary master and disable its device interrupts for polled
     /// I/O. Does not discover, configure, or reset the IDE controller.
     ///

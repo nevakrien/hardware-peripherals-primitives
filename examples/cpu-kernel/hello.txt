@@ -1,0 +1,8 @@
+  Hello from disk!
+
+  This text was read from a FAT16 disk
+  by a separate Rust userspace program.
+
+  The kernel handles open, read, write
+  and exit. The CPU draws every pixel;
+  no GPU rendering is involved.

@@ -6,9 +6,33 @@
 
 #![no_std]
 
+pub mod block;
 #[cfg(target_has_atomic = "8")]
 pub mod buffer_pool;
+pub mod fat16;
+pub mod flat_program;
+#[cfg(all(
+    target_pointer_width = "64",
+    target_os = "none",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub mod qemu;
+#[cfg(all(
+    target_pointer_width = "64",
+    target_os = "none",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub mod qemu_bootstrap;
 pub mod scanout;
+#[cfg(all(
+    feature = "single-task-runtime",
+    target_pointer_width = "64",
+    target_os = "none",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub mod single_task;
+#[cfg(target_endian = "little")]
+pub mod virtio_block;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub mod x86;
@@ -29,6 +53,11 @@ pub mod interrupts;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub mod syscall;
+#[cfg(all(
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub mod user;
 #[cfg(all(
     target_has_atomic = "64",
     any(
@@ -120,19 +149,19 @@ pub unsafe trait DeviceConsume: Copy {
 
     /// # Safety
     /// Hardware must be initialized, access permitted and conflicting operations excluded.
-    unsafe fn consume_raw(self)->Option<Self::Item>;
- }
+    unsafe fn consume_raw(self) -> Option<Self::Item>;
+}
 
 /// # Safety
 /// Implementors must submit exactly one item on success and none on error.
 pub unsafe trait DeviceProduce: Copy {
     type Item;
     type Error;
-    
+
     /// # Safety
     /// Hardware must be initialized, access permitted and conflicting operations excluded.
-    unsafe fn produce_raw(self,x:Self::Item)->Result<(),Self::Error>;
- }
+    unsafe fn produce_raw(self, x: Self::Item) -> Result<(), Self::Error>;
+}
 
 /// # Safety
 /// Every write finishes before `write_raw` returns. The caller may immediately
@@ -182,7 +211,10 @@ pub unsafe trait CheckCompletion: Copy {
 /// accessing all of its buffers and its writes are visible, including on failure.
 /// Tickets must identify the submission unambiguously across ring wraparound.
 /// Callers must not reuse a ticket while its completion is outstanding.
-pub unsafe trait CompletionRing: CheckCompletion + DeviceConsume<Item = Self::Report> {}
+pub unsafe trait CompletionRing:
+    CheckCompletion + DeviceConsume<Item = Self::Report>
+{
+}
 
 /// Decode completion information captured by an interrupt handler.
 /// For example, `Interrupt` can be a snapshot of a read-to-clear DMA status

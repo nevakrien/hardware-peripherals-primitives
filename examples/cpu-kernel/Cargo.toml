@@ -1,0 +1,24 @@
+[package]
+name = "cpu-kernel-example"
+version = "0.1.0"
+edition = "2024"
+publish = false
+autobins = false
+
+[features]
+check = []
+
+[[bin]]
+name = "cpu-kernel"
+path = "src/main.rs"
+
+[[bin]]
+name = "cat"
+path = "src/cat.rs"
+
+[dependencies]
+hardware-peripherals-primitives = { path = "../..", features = ["single-task-runtime"] }
+
+[profile.release]
+panic = "abort"
+lto = true

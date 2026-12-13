@@ -5,6 +5,7 @@ use core::convert::Infallible;
 use core::mem::size_of;
 
 pub mod mailbox;
+pub mod text;
 
 /// A tightly packed, row-major image in the output's pixel format.
 pub type Screen = [u32];

@@ -28,3 +28,17 @@ pub unsafe fn in16(port: u16) -> u16 {
 pub unsafe fn out8(port: u16, value: u8) {
     unsafe { asm!("out dx, al", in("dx") port, in("al") value, options(nostack, preserves_flags)) };
 }
+
+/// # Safety
+/// Requires permission and a valid, serialized word write to this device.
+pub unsafe fn out16(port: u16, value: u16) {
+    unsafe { asm!("out dx, ax", in("dx") port, in("ax") value, options(nostack, preserves_flags)) };
+}
+
+/// # Safety
+/// Requires permission and a valid, serialized doubleword write to this device.
+pub unsafe fn out32(port: u16, value: u32) {
+    unsafe {
+        asm!("out dx, eax", in("dx") port, in("eax") value, options(nostack, preserves_flags))
+    };
+}

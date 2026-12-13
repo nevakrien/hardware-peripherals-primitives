@@ -2,7 +2,10 @@
 //! switch changes translations, not CPU privilege. See [`switch_root`] for
 //! the supported paging configurations.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::{
+    ops::Range,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
 #[path = "arm/virtual_memory.rs"]
@@ -12,6 +15,31 @@ mod arch;
 mod arch;
 
 pub const PAGE_SIZE: usize = 4096;
+
+/// Translate a byte range into offsets within a caller-supplied region.
+/// Rejects overflow and ranges outside `base..base + size`. A zero-length
+/// request may start at the end of the region.
+///
+/// This checks integer bounds only. It does not check page tables, permissions,
+/// or whether the address can be dereferenced. Use the offsets with backing
+/// storage that the caller already has permission to access.
+pub const fn range_offsets(
+    base: usize,
+    size: usize,
+    address: usize,
+    len: usize,
+) -> Option<Range<usize>> {
+    if base.checked_add(size).is_none() {
+        return None;
+    }
+    let Some(start) = address.checked_sub(base) else {
+        return None;
+    };
+    match start.checked_add(len) {
+        Some(end) if end <= size => Some(start..end),
+        _ => None,
+    }
+}
 
 /// A 4 KiB-aligned physical page-table root. The address must be below 2^32
 /// on x86 PAE, 2^40 on ARM32 LPAE, or 2^48 on the 64-bit backends. This checks
@@ -99,9 +127,11 @@ pub unsafe fn current_root() -> Root {
 /// non-global translations. Global mappings must be identical across roots.
 ///
 /// # Safety
-/// Run at ring 0, EL1 or ARM32 PL1 (not Hyp or Monitor) with paging enabled,
-/// while pinned to this CPU. Supply a valid, published table supported by
-/// the CPU's physical address width.
+/// Run at ring 0, EL1 or ARM32 PL1 (not Hyp or Monitor), while pinned to this
+/// CPU. Supply a valid, published table supported by the CPU's physical
+/// address width. Paging must be enabled, except on AArch64: there this can
+/// also install the initial TTBR0 after configuring the translation regime
+/// but before enabling the MMU. This function does not enable paging.
 /// Both roots must preserve all live kernel mappings (code, stack, data,
 /// exception entry, etc.), and the caller must serialize context switches.
 ///
@@ -145,6 +175,17 @@ pub unsafe fn flush_local() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn range_offsets_checks_region_bounds_and_arithmetic() {
+        assert_eq!(range_offsets(0x1000, 0x100, 0x1010, 0x10), Some(0x10..0x20));
+        assert_eq!(range_offsets(0x1000, 0x100, 0x1100, 0), Some(0x100..0x100));
+        assert_eq!(range_offsets(0x1000, 0x100, 0x1101, 0), None);
+        assert_eq!(range_offsets(0x1000, 0x100, 0xfff, 1), None);
+        assert_eq!(range_offsets(0x1000, 0x100, 0x10ff, 2), None);
+        assert_eq!(range_offsets(0x1000, 0x100, 0x1001, usize::MAX), None);
+        assert_eq!(range_offsets(usize::MAX - 1, 2, usize::MAX - 1, 1), None);
+    }
 
     #[test]
     fn root_requires_alignment_and_supported_width() {

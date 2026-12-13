@@ -132,6 +132,10 @@ translations will be flushed before it can use the mapping again.
 `flush_local` guarantees a flush of non-global translations only. Page-table
 allocation, walks, synchronization, and cross-core shootdowns are kernel work.
 
+`virtual_memory::range_offsets` checks that an address and length fit inside
+a caller-supplied region and returns offsets into its backing storage. It
+does not check mappings or permissions.
+
 `syscall::Syscall` provides the same six-word calling interface on both 64-bit targets,
 using the native Linux register conventions but leaving syscall numbers and
 return values to the kernel. On x86-64, `configure_entry_raw` points `SYSCALL`
@@ -141,7 +145,36 @@ drop-in handlers: the kernel owns register saving, dispatch, and a validated
 return to userspace. The existing IRQ examples are kernel-only and do not
 install syscall handlers.
 
+`user::Context` holds the architecture's integer user register state.
+`user::restore_raw` restores it and enters ring 3 or AArch64 EL0, whether for
+first launch or after a trap. The kernel validates the context and provides
+the mappings, permissions, and trap setup; the restore does not load a
+program or manage TLS or FP/SIMD state. `user::function_entry_stack` computes
+the stack pointer for direct entry into a native ABI function, not an ELF
+process startup stack.
+
 ## Bare-metal QEMU examples
+
+### CPU graphics and userspace `cat`
+
+The [CPU kernel example](examples/cpu-kernel/README.md) boots the same kernel
+source on x86-64 and AArch64, loads `cat` from a read-only FAT16 disk, and
+displays its output in a CPU-rendered framebuffer. Run it with:
+
+```sh
+./examples/cpu-kernel/run.sh x86_64
+./examples/cpu-kernel/run.sh aarch64
+```
+
+`qemu_bootstrap::start!(kernel)` gives both QEMU targets the same Rust kernel
+entry point. The opt-in `single-task-runtime` feature provides
+`single_task::entry!(Kernel)` and `single_task::enter_raw` to run one
+fixed-layout userspace program on that bootstrap. These helpers are separate
+from the general `syscall` and `virtual_memory` primitives. The example owns
+the hardware-to-`BlockRead` adapter, syscall numbers, file-descriptor policy,
+and console layout.
+
+### Peripheral smoke tests
 
 Install Python 3, GNU `timeout`, and QEMU system emulators for both architectures.
 The [x86 kernel](examples/x86_64/README.md) also requires GRUB and xorriso.
