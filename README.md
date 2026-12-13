@@ -1,6 +1,32 @@
 # hardware-peripherals-primitives
 Unsafe `no_std` primitives documenting common peripheral I/O patterns.
 
+## Transfer buffers
+
+`DeviceWrite` and `DeviceRead` each access one explicit buffer; `Extra` is
+metadata, such as an offset, and cannot designate more buffers. For an operation
+with both input and output, `DeviceTransfer` takes separate `tx` and `rx` slices.
+
+`buffer_pool::BufferPool` provides a fixed number of initialized slots from
+`&'static` storage, without allocation. `try_acquire` grants an exclusive CPU
+lease. Submitting a lease consumes it and keeps its slot locked, even if the
+pending handle is dropped or forgotten. A rejected submission frees its slots.
+To reclaim a successful submission's leases, poll its ticket with
+`Pending::poll`, or use `Pending::assume_complete` when you have separate
+completion evidence (such as a matching interrupt report).
+
+To return slots directly from an interrupt handler, record each `Buffer::as_ptr`
+address before submission and call `Pending::detach` on success. Serialize that
+handoff with the handler. When the handler confirms the matching operation has
+finished and any writes are visible, it can call `BufferPool::release_ptr` for
+each slot. An address alone cannot distinguish an old completion from a new
+submission that reused the same slot.
+
+The pool enforces buffer ownership, not hardware safety. Submission and
+completion checks are still unsafe: callers must ensure hardware setup,
+serialization, mapping, and cache coherency. The pool passes CPU addresses
+unchanged; use a driver that accepts those addresses or translates them.
+
 ## Peripheral setup
 
 Register-level setup lives with the peripheral: the 16550 and PL011 UARTs

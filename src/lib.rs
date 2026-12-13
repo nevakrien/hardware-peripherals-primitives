@@ -1,10 +1,13 @@
 /*!
- *  This package documents how perphirals like NVMe network drives and similar work.
- *  As such it is comically unsafe, and has no intention of producing a safe abstraction. 
- *  The intended use case is for the user to create a general safe abstraction aplicable for many cases
+ *  This package documents common peripheral I/O patterns.
+ *  Raw operations leave hardware setup and synchronization to the caller.
+ *  The buffer pool manages CPU ownership across transfers.
  */
 
 #![no_std]
+
+#[cfg(target_has_atomic = "8")]
+pub mod buffer_pool;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub mod x86;
@@ -21,74 +24,75 @@ pub mod arm {
 pub mod interrupts;
 
 /// # Safety
-/// The primary buffer is read-only for the device. Implementors must document any
-/// indirect accesses through `data` or `Extra`, including nested descriptors,
-/// specifying each region's bounds and access direction. All such accesses
-/// and primary buffer reads must end before completion or submission error.
+/// The device may only read the supplied transfer buffer, within its bounds.
+/// `Extra` is metadata (such as an offset), not a source of additional host
+/// buffers. Neither `data` nor `Extra` may be followed as indirect descriptors.
+/// All buffer access must end before completion or submission error.
 pub unsafe trait DeviceWrite: Copy {
-
-    ///basic aligment requirments really
-    type Item : Copy;
-
-    ///additional info like offset
-    type Extra : Copy;
-
-    ///a way to track the result (sometimes not aplicable)
+    type Item: Copy;
+    type Extra: Copy;
     type Ticket: Copy;
     type Error;
 
     /// # Safety
-    ///  1. if the underlying hardware is globaly racey then there must be only 1 access 
-    ///      (for example device driver being asked to write the same part twice)
-    /// 
-    ///  2. the data must be valid for read for the duration of the operation
-    ///     use the device's completion contract to determine when access ends.
-    ///     note that a Rust lifetime is inssufishent to enforce the borrow because of forget
-    /// 
-    ///  3. hardware device was inilized properly
-    ///  4. data must point to a physically contiguous buffer by its physical
-    ///     address and meet the device's mapping and access requirements.
-    ///  5. Keep all indirectly referenced regions valid and mapped for their
-    ///     documented accesses until the operation ends. Keep descriptors
-    ///     stable and exclude conflicting accesses throughout.
-    unsafe fn write_raw(self,data:*const [Self::Item],extra:Self::Extra)->Result<Self::Ticket,Self::Error>;
- }
-
+    /// Initialize the hardware and exclude conflicting operations. Keep `data`
+    /// valid for reads until completion. Meet the device's alignment, mapping,
+    /// address (CPU or physical), coherency, and contiguity requirements.
+    unsafe fn write_raw(
+        self,
+        data: *const [Self::Item],
+        extra: Self::Extra,
+    ) -> Result<Self::Ticket, Self::Error>;
+}
 
 /// # Safety
-/// The primary buffer is write-only for the device. Implementors must document any
-/// indirect accesses through `Extra`, including nested descriptors,
-/// specifying each region's bounds and access direction. All such accesses
-/// and primary buffer writes must end before completion or submission error.
+/// The device may only write the supplied transfer buffer, within its bounds.
+/// `Extra` may not designate additional host buffers, directly or indirectly.
+/// All buffer access must end before completion or submission error. If the
+/// buffer started initialized, it must contain valid `Item`s when released,
+/// even on failure. Device writes must be visible before reuse, subject to the
+/// driver's documented coherency requirements.
 pub unsafe trait DeviceRead: Copy {
-
-    ///basic aligment requirments really
-    type Item : Copy;
-
-    ///additional info like offset
-    type Extra : Copy;
-
-    ///a way to track the result (sometimes not aplicable)
+    type Item: Copy;
+    type Extra: Copy;
     type Ticket: Copy;
     type Error;
 
+    /// # Safety
+    /// Initialize the hardware and exclude conflicting operations. Keep `data`
+    /// valid and exclusive for writes until completion. Meet the device's alignment,
+    /// mapping, address (CPU or physical), coherency, and contiguity requirements.
+    unsafe fn read_raw(
+        self,
+        data: *mut [Self::Item],
+        extra: Self::Extra,
+    ) -> Result<Self::Ticket, Self::Error>;
+}
+
+/// A single operation with explicit device input and output, such as SPI
+/// full-duplex I/O or a command with a response buffer.
+///
+/// # Safety
+/// Apply the [`DeviceWrite`] contract to `tx` and the [`DeviceRead`] contract
+/// to `rx`. The device may not access any other caller-supplied host buffers.
+/// Both buffers are released together on completion or submission error.
+pub unsafe trait DeviceTransfer: Copy {
+    type Tx: Copy;
+    type Rx: Copy;
+    type Extra: Copy;
+    type Ticket: Copy;
+    type Error;
 
     /// # Safety
-    ///  1. if the underlying hardware is globaly racey then there must be only 1 access 
-    ///      (for example device driver being asked to write the same part twice)
-    /// 
-    ///  2. the data must be valid for write for the duration of the operation
-    ///     use the device's completion contract to determine when access ends.
-    ///     note that a Rust lifetime is inssufishent to enforce the borrow because of forget
-    /// 
-    ///  3. hardware device was inilized properly
-    ///  4. data must point to a physically contiguous buffer by its physical
-    ///     address and meet the device's mapping and access requirements.
-    ///  5. Keep all indirectly referenced regions valid and mapped for their
-    ///     documented accesses until the operation ends. Keep descriptors
-    ///     stable and exclude conflicting accesses throughout.
-    unsafe fn read_raw(self,data:*mut [Self::Item],extra:Self::Extra)->Result<Self::Ticket,Self::Error>;
- }
+    /// Meet the requirements of [`DeviceWrite::write_raw`] for `tx` and
+    /// [`DeviceRead::read_raw`] for `rx`. The buffers must not overlap.
+    unsafe fn transfer_raw(
+        self,
+        tx: *const [Self::Tx],
+        rx: *mut [Self::Rx],
+        extra: Self::Extra,
+    ) -> Result<Self::Ticket, Self::Error>;
+}
 
 /// # Safety
 /// Implementors must return a valid owned item or consume nothing on None.
@@ -134,7 +138,7 @@ unsafe impl<T> MailboxWrite for T where T: SynchronousWrite {}
 /// Check one submission, for example by inspecting its descriptor's done bit.
 ///
 /// # Safety
-/// Return only the requested submission's report, once buffer access has ended
+/// Return only the requested submission's report, once all buffer access has ended
 /// and device writes are visible, including on failure. Preserve other reports.
 pub unsafe trait CheckCompletion: Copy {
     type Ticket: Copy;
@@ -156,7 +160,7 @@ pub unsafe trait CheckCompletion: Copy {
 /// # Safety
 /// Return each completion at most once across both methods. A FIFO must retain
 /// unrelated reports encountered during lookup. Report only once the device has stopped
-/// accessing its buffer and its writes are visible, including on failure.
+/// accessing all of its buffers and its writes are visible, including on failure.
 /// Tickets must identify the submission unambiguously across ring wraparound.
 /// Callers must not reuse a ticket while its completion is outstanding.
 pub unsafe trait CompletionRing: CheckCompletion + DeviceConsume<Item = Self::Report> {}

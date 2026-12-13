@@ -28,12 +28,13 @@ timeout 20s qemu-system-x86_64 -cdrom target/smoke.iso -display none \
 
 # isa-debug-exit returns (guest code << 1) | 1.
 case "$status" in
-    33) echo "PASS: pending timer IRQ, UART loopback/IRQ mask, VGA, PS/2 echo, ATA read"; exit 0 ;;
+    33) echo "PASS: pending timer IRQ, UART loopback/IRQ mask, VGA, PS/2 echo, ATA read, buffer pool panic lock"; exit 0 ;;
     35) echo "FAIL: UART loopback" >&2 ;;
     37) echo "FAIL: VGA read/write" >&2 ;;
     39) echo "FAIL: kernel panicked" >&2 ;;
     41) echo "FAIL: PS/2 echo" >&2 ;;
     43) echo "FAIL: ATA read" >&2 ;;
+    45) echo "FAIL: buffer pool abort check" >&2 ;;
     124) echo "FAIL: QEMU timed out" >&2 ;;
     *) echo "FAIL: unexpected QEMU exit status $status" >&2 ;;
 esac

@@ -5,7 +5,9 @@ Run `./run.sh` to build and boot the kernel. It requires the Rust target
 `xorriso`, Python 3 and `timeout`. The kernel checks pending timer delivery
 after nested CPU interrupt masking,
 COM1 loopback and interrupt masking, VGA text reads/writes, PS/2 keyboard echo,
-and an ATA PIO sector read from a generated test image in `target/`.
+and an ATA PIO sector read from a generated test image in `target/`. Its last
+check deliberately panics inside a mock write submission. The non-unwinding
+panic handler checks that the pool slot is still locked before reporting success.
 
 The kernel chooses the IRQ vector, timer interval, and UART settings. The
 `Pic8259`, `Pit8254`, `Uart16550`, and `PrimaryMaster` methods implement the

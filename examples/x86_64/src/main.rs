@@ -3,6 +3,7 @@
 
 mod runtime;
 use core::sync::atomic::{AtomicBool, Ordering};
+use hardware_peripherals_primitives::buffer_pool::BufferPool;
 use hardware_peripherals_primitives::interrupts::{self, IrqHandler, IrqTable};
 use hardware_peripherals_primitives::x86::{
     Uart16550, VgaText, ata::PrimaryMaster, i8042::I8042, pic::Pic8259, pit::Pit8254,
@@ -98,7 +99,30 @@ extern "C" fn kernel_main() -> ! {
             exit(0x15);
         }
     }
-    exit(0x10);
+    abort_during_submission();
+}
+
+static PANIC_POOL: BufferPool<u8, 1, 1> = BufferPool::new(0);
+
+fn abort_during_submission() -> ! {
+    #[derive(Clone, Copy)]
+    struct PanickingWrite;
+
+    // SAFETY: This mock never accesses the buffer or starts actual I/O.
+    unsafe impl DeviceWrite for PanickingWrite {
+        type Item = u8;
+        type Extra = ();
+        type Ticket = ();
+        type Error = ();
+
+        unsafe fn write_raw(self, _: *const [u8], (): ()) -> Result<(), ()> {
+            panic!("buffer pool abort smoke test");
+        }
+    }
+
+    let slot = PANIC_POOL.try_acquire().unwrap();
+    let _ = unsafe { slot.submit_write(PanickingWrite, ()) };
+    exit(0x16); // The driver must reach the panic handler, not return.
 }
 
 fn uart_loopback() -> bool {
@@ -124,18 +148,28 @@ fn uart_loopback() -> bool {
 
 fn vga_round_trip() -> bool {
     const OFFSET: usize = 80;
+    static POOL: BufferPool<u16, 2, 1> = BufferPool::new(0);
     let cells = [0x1f4f, 0x2e4b];
-    let mut readback = [0; 2];
+    let mut buffer = POOL.try_acquire().unwrap();
+    buffer.as_mut_slice().copy_from_slice(&cells);
     let vram = (0xb8000 + OFFSET * 2) as *const [u16; 2];
-    // GRUB leaves VGA in text mode; VGA and stack are identity-mapped.
+    // GRUB leaves VGA in text mode; VGA and pool RAM are identity-mapped.
     unsafe {
+        let Ok(written) = buffer.submit_write(VgaText, OFFSET) else {
+            return false;
+        };
         // Check the write against actual VGA memory, independently of read_raw.
-        if VgaText.write_raw(&cells, OFFSET).is_err() || vram.read_volatile() != cells {
+        if POOL.try_acquire().is_some() || vram.read_volatile() != cells {
             return false;
         }
+        // VgaText implements SynchronousWrite and SynchronousRead.
+        let buffer = written.assume_complete();
         // Change the cells independently so a stale read cannot pass.
         let reversed = [cells[1], cells[0]];
         vram.cast_mut().write_volatile(reversed);
-        VgaText.read_raw(&mut readback, OFFSET).is_ok() && readback == reversed
+        let Ok(read) = buffer.submit_read(VgaText, OFFSET) else {
+            return false;
+        };
+        read.assume_complete().as_slice() == reversed
     }
 }

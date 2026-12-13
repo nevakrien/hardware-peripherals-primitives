@@ -17,6 +17,15 @@ pub fn exit(code: u8) -> ! {
 }
 
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    // The bare-metal target aborts rather than unwinding. Check the lock here,
+    // while the driver call is still on the stack, then exit QEMU.
+    if info.message().as_str() == Some("buffer pool abort smoke test") {
+        exit(if super::PANIC_POOL.try_acquire().is_none() {
+            0x10
+        } else {
+            0x16
+        });
+    }
     exit(0x13)
 }
