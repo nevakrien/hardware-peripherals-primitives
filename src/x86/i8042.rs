@@ -1,8 +1,8 @@
 //! Legacy PS/2 controller data port. Does not initialize the controller.
 
 use super::WouldBlock;
+use super::port::{in8, out8};
 use crate::{DeviceConsume, DeviceProduce};
-use core::arch::asm;
 
 const DATA_PORT: u16 = 0x60;
 const STATUS_PORT: u16 = 0x64;
@@ -45,12 +45,7 @@ impl I8042Byte {
 impl I8042 {
     #[inline]
     unsafe fn status(self) -> u8 {
-        let status: u8;
-        unsafe {
-            asm!("in al, {port}", port = const STATUS_PORT, out("al") status,
-                 options(nostack, preserves_flags));
-        }
-        status
+        unsafe { in8(STATUS_PORT) }
     }
 }
 
@@ -64,11 +59,7 @@ unsafe impl DeviceConsume for I8042 {
         if status & OUTPUT_FULL == 0 {
             return None;
         }
-        let byte: u8;
-        unsafe {
-            asm!("in al, {port}", port = const DATA_PORT, out("al") byte,
-                 options(nostack, preserves_flags));
-        }
+        let byte = unsafe { in8(DATA_PORT) };
         Some(I8042Byte { byte, status })
     }
 }
@@ -87,10 +78,7 @@ unsafe impl DeviceProduce for I8042 {
         if unsafe { self.status() } & INPUT_FULL != 0 {
             return Err(WouldBlock);
         }
-        unsafe {
-            asm!("out {port}, al", port = const DATA_PORT, in("al") byte,
-                 options(nostack, preserves_flags));
-        }
+        unsafe { out8(DATA_PORT, byte) };
         Ok(())
     }
 }

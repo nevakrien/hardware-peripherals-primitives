@@ -4,6 +4,22 @@
 
 use core::arch::asm;
 
+/// Handler for one external interrupt. The entry stub preserves integer state.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub trait IrqHandler {
+    /// # Safety
+    /// Invoke only for the registered source, with its device initialized.
+    /// Service the source before returning. On x86 the handler must also send
+    /// the controller EOI; the AArch64 GICv2 dispatcher completes it for you.
+    /// Do not unwind, enable nesting, or use SIMD/floating-point registers.
+    unsafe fn handle();
+}
+
+#[cfg(target_arch = "aarch64")]
+pub use crate::arm::gic::IrqTable;
+#[cfg(target_arch = "x86_64")]
+pub use crate::x86::idt::IrqTable;
+
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod arch {
     use super::asm;
@@ -11,7 +27,7 @@ mod arch {
     pub const IF: usize = 1 << 9;
     pub const ALL: usize = IF;
 
-    #[inline]
+    #[inline(always)]
     pub(super) unsafe fn read<const DISABLE: bool>() -> usize {
         let flags: usize;
         unsafe {
@@ -24,7 +40,7 @@ mod arch {
         flags & IF
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) unsafe fn write(mask: usize) {
         unsafe {
             if mask & IF != 0 {
@@ -45,7 +61,7 @@ mod arch {
     pub const FIQ: usize = 1 << 6;
     pub const ALL: usize = IRQ | FIQ;
 
-    #[inline]
+    #[inline(always)]
     pub(super) unsafe fn read<const DISABLE: bool>() -> usize {
         let daif: usize;
         unsafe {
@@ -58,7 +74,7 @@ mod arch {
         !daif & ALL
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) unsafe fn write(mask: usize) {
         unsafe {
             match mask & ALL {
@@ -77,7 +93,7 @@ pub use arch::*;
 ///
 /// # Safety
 /// Requires permission to read CPU interrupt state.
-#[inline]
+#[inline(always)]
 pub unsafe fn enabled() -> usize {
     unsafe { arch::read::<false>() }
 }
@@ -88,7 +104,7 @@ pub unsafe fn enabled() -> usize {
 /// # Safety
 /// Requires privileged access. Prevent migration and ensure the masked region
 /// can make progress without interrupts. An interrupt can precede the disable.
-#[inline]
+#[inline(always)]
 pub unsafe fn disable_all() -> usize {
     unsafe { arch::read::<true>() }
 }
@@ -99,7 +115,7 @@ pub unsafe fn disable_all() -> usize {
 /// # Safety
 /// Requires privileged access and valid handlers for any deliverable sources.
 /// Respect enclosing critical sections and restore saved masks on the same core.
-#[inline]
+#[inline(always)]
 pub unsafe fn set(mask: usize) {
     unsafe { arch::write(mask) }
 }
@@ -108,7 +124,7 @@ pub unsafe fn set(mask: usize) {
 ///
 /// # Safety
 /// Same requirements as [`set`] with [`ALL`].
-#[inline]
+#[inline(always)]
 pub unsafe fn enable_all() {
     unsafe { set(ALL) }
 }

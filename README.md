@@ -21,6 +21,29 @@ unsafe {
 separate. Pending interrupts may run as soon as the CPU permits delivery;
 restoring the mask does not wait for all pending handlers to finish.
 
+## External IRQs
+
+Both 64-bit kernels implement the same Rust trait and register the handler with
+`table.set_irq::<Timer>(id)` before calling `table.load_raw()`.
+
+```rust
+use hardware_peripherals_primitives::interrupts::IrqHandler;
+
+struct Timer;
+impl IrqHandler for Timer {
+    #[inline(always)]
+    unsafe fn handle() {
+        // Service the device and acknowledge the interrupt as appropriate.
+    }
+}
+```
+
+On x86_64, `IrqTable::new(code_selector)` builds an IDT indexed by CPU vector.
+The handler sends the PIC end-of-interrupt. On AArch64, `IrqTable::new(gic)`
+uses a shared EL1h table indexed by GICv2 interrupt ID. The dispatcher sends
+the end-of-interrupt after the handler clears the source. Both entry stubs
+require kernel-only integer code with no interrupt nesting.
+
 ## Bare-metal QEMU examples
 
 Install Python 3, GNU `timeout`, and QEMU system emulators for both architectures.
@@ -33,6 +56,6 @@ cargo test
 ./examples/aarch64/run.sh
 ```
 
-The Arm `virt` kernel exchanges bytes with the host through PL011 and tests a
-PL031 alarm while masked, unmasked and acknowledged. The x86 kernel verifies
-that a pending timer interrupt reaches its handler after restoring the CPU mask.
+Both kernels verify pending timer delivery after CPU unmasking. The Arm `virt`
+kernel uses the PL031 alarm and GICv2, and exchanges bytes with the host through
+PL011. The x86 kernel uses PIT channel 0 and the master PIC.

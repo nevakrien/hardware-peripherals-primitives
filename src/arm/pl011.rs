@@ -10,6 +10,8 @@ const FBRD: usize = 0x28;
 const LCR_H: usize = 0x2c;
 const CR: usize = 0x30;
 const IMSC: usize = 0x38;
+const MIS: usize = 0x40;
+const RX: u32 = 1 << 4;
 const ICR: usize = 0x44;
 
 const RXFE: u32 = 1 << 4;
@@ -30,19 +32,37 @@ pub struct WouldBlock;
 
 impl Pl011 {
     /// Creates a handle without accessing the UART.
+    #[inline(always)]
     pub const fn at_address(base: usize) -> Self {
         assert!(base % 4 == 0 && base <= usize::MAX - (ICR + 3));
         Self { base }
     }
 
-    #[inline]
+    #[inline(always)]
     unsafe fn read(self, offset: usize) -> u32 {
         unsafe { read_volatile((self.base + offset) as *const u32) }
     }
 
-    #[inline]
+    #[inline(always)]
     unsafe fn write(self, offset: usize, value: u32) {
         unsafe { write_volatile((self.base + offset) as *mut u32, value) }
+    }
+
+    /// Set the receive interrupt enable without changing other sources.
+    ///
+    /// # Safety
+    /// Serialize access to the initialized UART. Prepare for immediate delivery.
+    #[inline(always)]
+    pub unsafe fn rx_interrupt_raw(self, enabled: bool) {
+        let mask = unsafe { self.read(IMSC) } & !RX;
+        unsafe { self.write(IMSC, mask | if enabled { RX } else { 0 }) };
+    }
+
+    /// # Safety
+    /// Requires permitted MMIO access to the initialized UART.
+    #[inline(always)]
+    pub unsafe fn rx_asserted_raw(self) -> bool {
+        unsafe { self.read(MIS) & RX != 0 }
     }
 
     /// Configures a clocked PL011 (as on QEMU virt) for 8N1 with interrupts
@@ -51,6 +71,7 @@ impl Pl011 {
     /// # Safety
     /// The base must map an idle PL011 as device memory supporting 32-bit MMIO.
     /// Access must be permitted and exclusive, including against IRQ handlers.
+    #[inline(always)]
     pub unsafe fn init_raw(self, clock_hz: u32, baud: u32) {
         assert!(baud != 0);
         let baud = u64::from(baud);

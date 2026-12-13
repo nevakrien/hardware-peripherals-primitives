@@ -11,6 +11,8 @@ pub mod x86;
 
 #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
 pub mod arm {
+    #[cfg(target_arch = "aarch64")]
+    pub mod gic;
     pub mod pl011;
     pub mod pl031;
 }

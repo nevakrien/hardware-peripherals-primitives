@@ -1,7 +1,7 @@
 //! Polled ATA PIO on the legacy primary IDE channel.
 
+use super::port::{in8, in16, out8};
 use crate::{DeviceRead, SynchronousRead};
-use core::arch::asm;
 
 const BASE: u16 = 0x1f0;
 const STATUS: u16 = BASE + 7;
@@ -44,18 +44,6 @@ enum Phase {
     Ready,
     Data,
     Done,
-}
-
-#[inline]
-unsafe fn in8(port: u16) -> u8 {
-    let value: u8;
-    unsafe { asm!("in al, dx", in("dx") port, out("al") value, options(nostack, preserves_flags)) };
-    value
-}
-
-#[inline]
-unsafe fn out8(port: u16, value: u8) {
-    unsafe { asm!("out dx, al", in("dx") port, in("al") value, options(nostack, preserves_flags)) };
 }
 
 unsafe fn settle() {
@@ -120,9 +108,7 @@ unsafe impl DeviceRead for PrimaryMaster {
 
             let dst = data.cast::<u16>();
             for i in 0..WORDS {
-                let word: u16;
-                asm!("in ax, dx", in("dx") BASE, out("ax") word, options(nostack, preserves_flags));
-                dst.add(i).write(word);
+                dst.add(i).write(in16(BASE));
             }
             settle();
             wait(Phase::Done)

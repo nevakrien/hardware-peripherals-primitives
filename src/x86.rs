@@ -3,10 +3,15 @@
 //! from physical memory addresses. Neither interface initializes hardware.
 
 use crate::{DeviceConsume, DeviceProduce, DeviceRead, DeviceWrite};
-use core::arch::asm;
+use port::{in8, out8};
 
 pub mod ata;
 pub mod i8042;
+#[cfg(target_arch = "x86_64")]
+pub mod idt;
+pub mod pic;
+pub mod pit;
+pub mod port;
 
 /// 16550-compatible UART in normal 8-bit mode, DLAB clear. The caller must
 /// have port I/O permission and exclusive access across the status/data pair.
@@ -21,6 +26,8 @@ pub struct Uart16550 {
 pub struct WouldBlock;
 
 impl Uart16550 {
+    /// Interrupt ID for received data at the FIFO threshold.
+    pub const RX_READY: u8 = 4;
     pub const COM1: Self = Self::at_port(0x3f8);
     pub const COM2: Self = Self::at_port(0x2f8);
 
@@ -29,14 +36,51 @@ impl Uart16550 {
         Self { base }
     }
 
+    /// Configure 8N1 with cleared FIFOs, all interrupts off and a one-byte
+    /// receive threshold. The baud rate is the UART clock / (16 * divisor).
+    ///
+    /// # Safety
+    /// Own an idle 16550A-compatible UART and its ports exclusively. Pending
+    /// data will be lost. Loopback disconnects the external serial line.
+    #[inline]
+    pub unsafe fn init_raw(self, divisor: u16, loopback: bool) {
+        assert_ne!(divisor, 0);
+        let [lo, hi] = divisor.to_le_bytes();
+        unsafe {
+            out8(self.base + 3, 0x80); // DLAB
+            out8(self.base, lo);
+            out8(self.base + 1, hi);
+            out8(self.base + 3, 3);
+            out8(self.base + 1, 0);
+            out8(self.base + 2, 7);
+            out8(self.base + 4, if loopback { 0x10 } else { 0 });
+        }
+    }
+
+    /// Select receive-only interrupts or disable all UART interrupts. This
+    /// leaves the PC's external IRQ gate (MCR OUT2) unchanged.
+    ///
+    /// # Safety
+    /// Requires serialized UART access, DLAB clear and a prepared IRQ route
+    /// or blocked delivery.
+    #[inline(always)]
+    pub unsafe fn rx_interrupt_raw(self, enabled: bool) {
+        unsafe { out8(self.base + 1, u8::from(enabled)) }
+    }
+
+    /// Read the interrupt identification register (may acknowledge TX empty).
+    ///
+    /// # Safety
+    /// Requires exclusive access to this initialized UART, including its IRQs.
+    #[inline(always)]
+    pub unsafe fn interrupt_id_raw(self) -> Option<u8> {
+        let id = unsafe { in8(self.base + 2) } & 0xf;
+        (id & 1 == 0).then_some(id)
+    }
+
     #[inline]
     unsafe fn status(self) -> u8 {
-        let status: u8;
-        unsafe {
-            asm!("in al, dx", in("dx") self.base + 5, out("al") status,
-                 options(nostack, preserves_flags));
-        }
-        status
+        unsafe { in8(self.base + 5) }
     }
 }
 
@@ -49,12 +93,7 @@ unsafe impl DeviceConsume for Uart16550 {
         if unsafe { self.status() } & 1 == 0 {
             return None;
         }
-        let byte: u8;
-        unsafe {
-            asm!("in al, dx", in("dx") self.base, out("al") byte,
-                 options(nostack, preserves_flags));
-        }
-        Some(byte)
+        Some(unsafe { in8(self.base) })
     }
 }
 
@@ -68,10 +107,7 @@ unsafe impl DeviceProduce for Uart16550 {
         if unsafe { self.status() } & (1 << 5) == 0 {
             return Err(WouldBlock);
         }
-        unsafe {
-            asm!("out dx, al", in("dx") self.base, in("al") byte,
-                 options(nostack, preserves_flags));
-        }
+        unsafe { out8(self.base, byte) };
         Ok(())
     }
 }

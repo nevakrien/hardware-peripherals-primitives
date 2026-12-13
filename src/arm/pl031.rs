@@ -5,7 +5,9 @@ use core::ptr::{read_volatile, write_volatile};
 
 const RTC_DR: usize = 0x00;
 const RTC_MR: usize = 0x04;
+const RTC_IMSC: usize = 0x10;
 const RTC_RIS: usize = 0x14;
+const RTC_MIS: usize = 0x18;
 const RTC_ICR: usize = 0x1c;
 const ALARM: u32 = 1;
 
@@ -22,17 +24,36 @@ pub struct InvalidLength;
 
 impl Pl031 {
     /// Creates a handle without accessing or initializing hardware.
+    #[inline(always)]
     pub const fn at_address(base: usize) -> Self {
         assert!(base % 4 == 0 && base <= usize::MAX - (RTC_ICR + 3));
         Self { base }
     }
 
+    #[inline(always)]
     unsafe fn read_register(self, offset: usize) -> u32 {
         u32::from_le(unsafe { read_volatile((self.base + offset) as *const u32) })
     }
 
+    #[inline(always)]
     unsafe fn write_register(self, offset: usize, value: u32) {
         unsafe { write_volatile((self.base + offset) as *mut u32, value.to_le()) };
+    }
+
+    /// # Safety
+    /// Serialize access to the initialized RTC. Prepare for immediate delivery.
+    #[inline(always)]
+    pub unsafe fn alarm_interrupt_raw(self, enabled: bool) {
+        unsafe { self.write_register(RTC_IMSC, u32::from(enabled)) };
+    }
+
+    /// Whether the alarm is pending and unmasked.
+    ///
+    /// # Safety
+    /// Requires permitted MMIO access to the initialized RTC.
+    #[inline(always)]
+    pub unsafe fn alarm_asserted_raw(self) -> bool {
+        unsafe { self.read_register(RTC_MIS) & ALARM != 0 }
     }
 
     /// Sets the counter value that raises the alarm. Does not unmask the
@@ -41,6 +62,7 @@ impl Pl031 {
     /// # Safety
     /// The RTC must be initialized and accessible. Serialize alarm programming
     /// with conflicting operations, including interrupt handlers.
+    #[inline(always)]
     pub unsafe fn set_alarm_raw(self, time: u32) {
         unsafe { self.write_register(RTC_MR, time) };
     }
@@ -49,6 +71,7 @@ impl Pl031 {
     ///
     /// # Safety
     /// The RTC must be initialized and accessible.
+    #[inline(always)]
     pub unsafe fn alarm_pending_raw(self) -> bool {
         unsafe { self.read_register(RTC_RIS) & ALARM != 0 }
     }
@@ -58,6 +81,7 @@ impl Pl031 {
     /// # Safety
     /// The RTC must be initialized and accessible. Serialize this with
     /// conflicting alarm operations, including interrupt handlers.
+    #[inline(always)]
     pub unsafe fn clear_alarm_raw(self) {
         unsafe { self.write_register(RTC_ICR, ALARM) };
     }
@@ -70,6 +94,7 @@ unsafe impl DeviceRead for Pl031 {
     type Ticket = ();
     type Error = InvalidLength;
 
+    #[inline(always)]
     unsafe fn read_raw(self, data: *mut [u32], (): ()) -> Result<(), InvalidLength> {
         if data.len() != 1 {
             return Err(InvalidLength);

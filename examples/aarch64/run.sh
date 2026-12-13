@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 target=aarch64-unknown-none-softfloat
 cargo rustc --release --target "$target" --target-dir target -- -C link-arg=-Tkernel.ld
-python3 - timeout 10s qemu-system-aarch64 -machine virt -cpu cortex-a53 \
+python3 - timeout 10s qemu-system-aarch64 -machine virt,gic-version=2 -cpu cortex-a53 \
     -display none -monitor none -serial stdio -rtc base=2024-01-01T00:00:00 \
     -semihosting-config enable=on,target=native -kernel "target/$target/release/arm-smoke" <<'PY'
 import subprocess, sys

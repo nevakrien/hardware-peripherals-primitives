@@ -1,62 +1,46 @@
 #![no_std]
 #![no_main]
 
-use core::arch::{asm, global_asm};
-use core::panic::PanicInfo;
+mod runtime;
 use core::sync::atomic::{AtomicBool, Ordering};
-use hardware_peripherals_primitives::interrupts;
-use hardware_peripherals_primitives::x86::{Uart16550, VgaText, ata::PrimaryMaster, i8042::I8042};
+use hardware_peripherals_primitives::interrupts::{self, IrqHandler, IrqTable};
+use hardware_peripherals_primitives::x86::{
+    Uart16550, VgaText, ata::PrimaryMaster, i8042::I8042, pic, pit,
+};
 use hardware_peripherals_primitives::{DeviceConsume, DeviceProduce, DeviceRead, DeviceWrite};
-
-global_asm!(include_str!("boot.S"), kernel_main = sym kernel_main);
+use runtime::exit;
 
 static DELIVERED: AtomicBool = AtomicBool::new(false);
 
-// Mask the timer after one delivery, acknowledge the master PIC and return.
-#[unsafe(naked)]
-unsafe extern "C" fn timer_irq() {
-    core::arch::naked_asm!(
-        "push rax",
-        "mov al, 0xff",
-        "out 0x21, al",
-        "mov al, 0x20",
-        "out 0x20, al",
-        "mov byte ptr [rip + {}], 1",
-        "pop rax",
-        "iretq",
-        sym DELIVERED,
-    );
+struct Timer;
+
+impl IrqHandler for Timer {
+    #[inline(always)]
+    unsafe fn handle() {
+        unsafe {
+            pic::enable_master_raw(0);
+            pic::end_master_raw();
+        }
+        DELIVERED.store(true, Ordering::Relaxed);
+    }
 }
 
 fn pending_timer() {
     // Only IRQ0 can reach this single-core guest. Install a 64-bit interrupt
     // gate for vector 32, using the kernel code selector from boot.S.
-    static mut IDT: [u128; 33] = [0; 33];
-    let handler = timer_irq as *const () as u128;
-    let gate = (handler & 0xffff) | (0x08 << 16) | (0x8e << 40) | ((handler >> 16) << 48);
-    #[repr(C, packed)]
-    struct Idtr(u16, *const [u128; 33]);
-    let idtr = Idtr(33 * 16 - 1, &raw const IDT);
+    static mut TABLE: IrqTable = IrqTable::new(0x08);
     unsafe {
-        IDT[32] = gate;
-        asm!("lidt [{}]", in(reg) &idtr, options(nostack));
-        // Initialize the master PIC at vector 32 and mask both PICs.
-        outb(0x20, 0x11);
-        outb(0x21, 32);
-        outb(0x21, 4);
-        outb(0x21, 1);
-        outb(0x21, 0xff);
-        outb(0xa1, 0xff);
+        let table = &mut *(&raw mut TABLE);
+        table.set_irq::<Timer>(32);
+        table.load_raw();
+        pic::init_master_raw(32);
         interrupts::enable_all();
         let saved = interrupts::disable_all();
         assert_eq!(saved, interrupts::IF);
 
-        outb(0x21, 0xfe);
-        outb(0x43, 0x30); // PIT channel 0, one-shot, low/high bytes
-        outb(0x40, 0);
-        outb(0x40, 0x40);
-        outb(0x20, 0x0a); // Read interrupt request register
-        while inb(0x20) & 1 == 0 {
+        pic::enable_master_raw(pic::TIMER);
+        pit::one_shot_raw(0x4000);
+        while pic::pending_master_raw() & pic::TIMER == 0 {
             core::hint::spin_loop();
         }
         let nested = interrupts::disable_all();
@@ -109,25 +93,19 @@ fn uart_loopback() -> bool {
     let uart = Uart16550::COM1;
     // Only this core can access COM1, and interrupts are disabled.
     unsafe {
-        outb(0x3fb, 0x80); // DLAB set
-        outb(0x3f8, 1); // Divisor 1 (115200 baud)
-        outb(0x3f9, 0);
-        outb(0x3fb, 0x03); // 8N1, DLAB clear
-        outb(0x3f9, 0); // Disable UART interrupts
-        outb(0x3fa, 0x07); // Enable and clear FIFOs
-        outb(0x3fc, 0x10); // Internal loopback
-        outb(0x3f9, 1); // COM1 received data interrupt
+        uart.init_raw(1, true);
+        uart.rx_interrupt_raw(true);
         let pending = uart.consume_raw().is_none()
             && uart.produce_raw(0xa5).is_ok()
-            && (0..100_000).any(|_| inb(0x3fa) & 0xf == 4);
-        outb(0x3f9, 0);
+            && (0..100_000).any(|_| uart.interrupt_id_raw() == Some(Uart16550::RX_READY));
+        uart.rx_interrupt_raw(false);
         let passed = pending
-            && inb(0x3fa) & 1 == 1
+            && uart.interrupt_id_raw().is_none()
             && (0..100_000)
                 .find_map(|_| uart.consume_raw())
                 .is_some_and(|byte| byte == 0xa5)
             && uart.consume_raw().is_none();
-        outb(0x3fc, 0); // Leave loopback
+        uart.init_raw(1, false);
         passed
     }
 }
@@ -143,30 +121,9 @@ fn vga_round_trip() -> bool {
         if VgaText.write_raw(&cells, OFFSET).is_err() || vram.read_volatile() != cells {
             return false;
         }
-        // Prevent optimization from forwarding the previous write to the read.
-        asm!("", options(nostack, preserves_flags));
-        VgaText.read_raw(&mut readback, OFFSET).is_ok() && readback == cells
+        // Change the cells independently so a stale read cannot pass.
+        let reversed = [cells[1], cells[0]];
+        vram.cast_mut().write_volatile(reversed);
+        VgaText.read_raw(&mut readback, OFFSET).is_ok() && readback == reversed
     }
-}
-
-unsafe fn inb(port: u16) -> u8 {
-    let value;
-    unsafe { asm!("in al, dx", in("dx") port, out("al") value, options(nostack)) }
-    value
-}
-
-unsafe fn outb(port: u16, value: u8) {
-    unsafe { asm!("out dx, al", in("dx") port, in("al") value, options(nostack)) }
-}
-
-fn exit(code: u8) -> ! {
-    unsafe { outb(0xf4, code) };
-    loop {
-        unsafe { asm!("cli", "hlt", options(nomem, nostack)) }
-    }
-}
-
-#[panic_handler]
-fn panic(_: &PanicInfo<'_>) -> ! {
-    exit(0x13)
 }
