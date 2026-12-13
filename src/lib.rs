@@ -8,6 +8,7 @@
 
 #[cfg(target_has_atomic = "8")]
 pub mod buffer_pool;
+pub mod scanout;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub mod x86;
@@ -22,6 +23,24 @@ pub mod arm {
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 pub mod interrupts;
+
+#[cfg(all(
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub mod syscall;
+#[cfg(all(
+    target_has_atomic = "64",
+    any(
+        target_arch = "x86",
+        target_arch = "arm",
+        all(
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    )
+))]
+pub mod virtual_memory;
 
 /// # Safety
 /// The device may only read the supplied transfer buffer, within its bounds.

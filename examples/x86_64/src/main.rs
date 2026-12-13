@@ -2,9 +2,10 @@
 #![no_main]
 
 mod runtime;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use hardware_peripherals_primitives::buffer_pool::BufferPool;
 use hardware_peripherals_primitives::interrupts::{self, IrqHandler, IrqTable};
+use hardware_peripherals_primitives::virtual_memory as vm;
 use hardware_peripherals_primitives::x86::{
     Uart16550, VgaText, ata::PrimaryMaster, i8042::I8042, pic::Pic8259, pit::Pit8254,
 };
@@ -67,6 +68,7 @@ fn pending_timer() {
 }
 
 extern "C" fn kernel_main() -> ! {
+    address_space_switch();
     pending_timer();
     if !uart_loopback() {
         exit(0x11);
@@ -100,6 +102,29 @@ extern "C" fn kernel_main() -> ! {
         }
     }
     abort_during_submission();
+}
+
+fn address_space_switch() {
+    #[repr(align(4096))]
+    struct Pml4([AtomicU64; 512]);
+    static ALTERNATE: Pml4 = Pml4([const { AtomicU64::new(0) }; 512]);
+
+    // boot.S maps this whole kernel via the single PML4[0] branch with
+    // paging enabled, no PCID and default CR3 cache flags. All physical
+    // addresses in use here are identity-mapped. The guest has one CPU.
+    unsafe {
+        let boot = vm::current_root();
+        let entry = &*(boot.physical_address() as *const AtomicU64);
+        ALTERNATE.0[0].store(entry.load(Ordering::Relaxed), Ordering::Relaxed);
+        let alternate = vm::Root::new(ALTERNATE.0.as_ptr() as u64).unwrap();
+        assert_ne!(alternate, boot);
+        vm::switch_root(alternate);
+        assert_eq!(vm::current_root(), alternate);
+        vm::invalidate_page_local(ALTERNATE.0.as_ptr() as usize);
+        vm::flush_local();
+        vm::switch_root(boot);
+        assert_eq!(vm::current_root(), boot);
+    }
 }
 
 static PANIC_POOL: BufferPool<u8, 1, 1> = BufferPool::new(0);

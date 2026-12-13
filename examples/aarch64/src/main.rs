@@ -2,11 +2,13 @@
 #![no_main]
 
 mod runtime;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::arch::asm;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use hardware_peripherals_primitives::{
     DeviceConsume, DeviceProduce, DeviceRead,
     arm::{gic::GicV2, pl011::Pl011, pl031::Pl031},
     interrupts::{self, IrqHandler, IrqTable},
+    virtual_memory as vm,
 };
 
 const RTC: Pl031 = Pl031::at_address(0x0901_0000);
@@ -30,6 +32,7 @@ impl IrqHandler for Timer {
 }
 
 extern "C" fn kernel() -> ! {
+    address_space_switch();
     // Single CPU, identity mapped QEMU virt devices, interrupts masked upstream.
     unsafe {
         // QEMU virt's GIC is still disabled. Exercise both DAIF bits independently.
@@ -71,6 +74,47 @@ extern "C" fn kernel() -> ! {
         console(uart);
     }
     runtime::exit(0)
+}
+
+fn address_space_switch() {
+    #[repr(align(4096))]
+    struct L1([AtomicU64; 512]);
+    static FIRST: L1 = L1([const { AtomicU64::new(0) }; 512]);
+    static SECOND: L1 = L1([const { AtomicU64::new(0) }; 512]);
+
+    const RAM: u64 = 0x4000_0000;
+    // L1[1] identity-maps the kernel with a 1 GiB block: AF, inner shareable,
+    // normal memory (MAIR index 0), EL1 read/write, no EL0 execution or access.
+    const BLOCK: u64 = RAM | (1 << 54) | (1 << 10) | (3 << 8) | 1;
+    // 39-bit VA, 4 KiB granules, WBWA inner shareable walks, TTBR1 disabled.
+    const TCR: u64 = 25 | (1 << 8) | (1 << 10) | (3 << 12) | (25 << 16) | (1 << 23) | (2 << 30);
+
+    // This guest starts at EL1 with the MMU off, on one CPU with IRQs masked.
+    // Code, stack, and both tables are in RAM. Don't touch MMIO while enabled.
+    unsafe {
+        let sctlr: u64;
+        asm!("mrs {}, sctlr_el1", out(reg) sctlr);
+        assert_eq!(sctlr & 1, 0);
+        FIRST.0[1].store(BLOCK, Ordering::Relaxed);
+        SECOND.0[1].store(BLOCK, Ordering::Relaxed);
+        let first = vm::Root::new(FIRST.0.as_ptr() as u64).unwrap();
+        let second = vm::Root::new(SECOND.0.as_ptr() as u64).unwrap();
+        asm!(
+            "dsb ishst", "msr mair_el1, {mair}", "msr tcr_el1, {tcr}",
+            "msr ttbr0_el1, {root}", "isb", "tlbi vmalle1", "dsb ish", "isb",
+            "msr sctlr_el1, {sctlr}", "isb",
+            mair = in(reg) 0xffu64, tcr = in(reg) TCR,
+            root = in(reg) first.physical_address(), sctlr = in(reg) sctlr | 1,
+            options(nostack, preserves_flags)
+        );
+        vm::switch_root(second);
+        assert_eq!(vm::current_root(), second);
+        vm::invalidate_page_local(SECOND.0.as_ptr() as usize);
+        vm::flush_local();
+        vm::switch_root(first);
+        assert_eq!(vm::current_root(), first);
+        asm!("dsb sy", "msr sctlr_el1, {}", "isb", in(reg) sctlr, options(nostack, preserves_flags));
+    }
 }
 
 // Call on the boot CPU with the RTC IRQ installed and routed, and CPU IRQs masked.

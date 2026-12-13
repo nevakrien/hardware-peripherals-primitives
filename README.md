@@ -41,6 +41,33 @@ these primitives don't perform full bring-up for those devices.
 `PrimaryMaster::init_polled_raw` selects the ATA drive and disables its IRQ
 without resetting the controller.
 
+## CPU graphics
+
+`scanout::CpuScanout` presents CPU-written pixel RAM, without involving GPU
+rendering. `FixedFramebuffer` works on Arm and x86 with the same implementation:
+boot/platform code supplies an already-configured, mapped 32-bit linear
+framebuffer, its dimensions, pixel format, and stride (in words). Present copies
+packed source rows into it synchronously and may tear. It has no flip or IRQ
+support, and deinit stops copying, not the hardware's scanout of that aperture.
+
+The ISA supplies none of the display configuration. A page-flip backend needs
+controller-specific setup, device mappings, and retirement reporting. A queued
+source must stay reserved until matching retirement or successful deinit; neither
+vblank nor a reported access fault releases it.
+
+`scanout::mailbox::Mailbox<D, N>` adds latest-frame-wins buffering without
+allocation. After unsafe setup, `present` takes a drawing closure, and
+`try_acquire` hands out independent `FrameGuard`s through `&self`. A guard
+returns its slot on drop unless submitted. IRQ handling retires hardware-held
+slots; call `flush` after draining events to send the newest pending frame.
+Use explicit `shutdown` before reclaiming the backing memory.
+
+The optional raw checkout API uses CPU pointer equality, not generation IDs.
+`frame_status` is a snapshot of a slot, not a submission receipt. An OS must
+track who owns each current checkout and take away userspace access before
+submitting or canceling it; pointer equality alone cannot reject stale requests
+after reuse.
+
 ## Interrupt masks
 
 `interrupts` controls the current CPU. A set bit in the `usize` mask means
@@ -84,6 +111,36 @@ uses a shared EL1h table indexed by GICv2 interrupt ID. The dispatcher sends
 the end-of-interrupt after the handler clears the source. Both entry stubs
 require kernel-only integer code with no interrupt nesting.
 
+## Virtual memory and syscalls
+
+`virtual_memory` supports x86-64, 32-bit x86 with PAE, AArch64, and
+Armv7-A-compatible CPUs with LPAE. All backends use 4 KiB leaf pages and
+untagged address spaces (PCID off, or ASID zero). Legacy non-PAE x86 paging
+and ARM32 short descriptors are not supported. Virtual addresses use `usize`;
+physical addresses and leaf entries stay 64-bit even on the 32-bit targets.
+
+`current_root` and `switch_root` let a kernel switch between process and
+kernel-only roots. The switch changes CR3 on x86 or TTBR0 on Arm; it does
+**not** change privilege level. Roots must be page-aligned and, on x86 PAE,
+below 4 GiB. The running kernel must remain mapped across the switch. Arm
+kernels using TTBR1 can switch to an empty lower table while no process is active.
+
+To change a process's permissions, locate its existing 4 KiB leaf entry and
+call `set_permissions`. This edits the page table, not the TLB. Then use
+`invalidate_page_local` on each CPU using the mapping, or ensure its stale
+translations will be flushed before it can use the mapping again.
+`flush_local` guarantees a flush of non-global translations only. Page-table
+allocation, walks, synchronization, and cross-core shootdowns are kernel work.
+
+`syscall::Syscall` provides the same six-word calling interface on both 64-bit targets,
+using the native Linux register conventions but leaving syscall numbers and
+return values to the kernel. On x86-64, `configure_entry_raw` points `SYSCALL`
+at a caller-supplied assembly entry stub. On AArch64, `is_svc0` helps recognize
+the call in a kernel's lower-EL AArch64 synchronous vector. These are not
+drop-in handlers: the kernel owns register saving, dispatch, and a validated
+return to userspace. The existing IRQ examples are kernel-only and do not
+install syscall handlers.
+
 ## Bare-metal QEMU examples
 
 Install Python 3, GNU `timeout`, and QEMU system emulators for both architectures.
@@ -98,7 +155,8 @@ cargo test
 
 Both kernels verify pending timer delivery after CPU unmasking. The Arm `virt`
 kernel uses the PL031 alarm and GICv2, and exchanges bytes with the host through
-PL011. The x86 kernel uses PIT channel 0 and the master PIC.
+PL011. The x86 kernel uses PIT channel 0 and the master PIC. Both kernels
+check a round trip between two page-table roots and the local TLB operations.
 
 ### Play with the Arm kernel
 
